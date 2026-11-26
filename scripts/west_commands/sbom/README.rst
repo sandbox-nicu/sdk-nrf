@@ -63,12 +63,22 @@ Use the following command to install the requirements.
 
    .. group-tab:: macOS
 
-      Enter the following command in a terminal window in the :file:`ncs` folder:
+      Open a terminal with the |NCS| toolchain active.
+      From the root of your west workspace (the directory that contains :file:`nrf`), install the requirements:
 
         .. parsed-literal::
            :class: highlight
 
            pip3 install -r nrf/scripts/requirements-west-ncs-sbom.txt
+
+      If ``pip3`` installs ScanCode in your Python user directory, ``west ncs-sbom`` might fail with ``Cannot find scancode executable``.
+      To make ScanCode available, add the Python user scripts directory to ``PATH`` in each new toolchain terminal:
+
+      .. code-block:: bash
+
+         export PATH="$(python3 -m site --user-base)/bin:$PATH"
+
+      Run ``command -v scancode`` to verify that the shell can find the executable.
 
 .. note::
    The ``scancode-toolkit`` detector relies on the `Scancode-Toolkit`_, which is not part of the standard |NCS| toolchain bundle.
@@ -692,3 +702,16 @@ If there is a ``gn gen`` command, the script enters the command's build director
 The results are integrated with the main build directory results.
 
 This also applies to applications that use GN-based external projects such as Matter applications.
+
+Testing the west command
+************************
+
+From the :file:`nrf` repository in a west workspace, use the matching |NCS| toolchain
+to install the test dependencies and run the base suite.
+
+.. code-block:: bash
+
+   python -m pip install -r scripts/west_commands/sbom/tests/requirements.txt
+   python -m pytest -ra scripts/west_commands/sbom/tests -m "not matter"
+
+See the `local testing guide <tests/README.md>`_ for workspace setup and Matter tests.
