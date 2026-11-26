@@ -1,6 +1,7 @@
 name: NCS west ncs-sbom
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
@@ -12,64 +13,144 @@ permissions:
   contents: read
 
 jobs:
-  toolchain-image:
-    name: Find NCS toolchain Docker image
+  select-releases:
+    name: Select stable NCS and Matter releases
     runs-on: ubuntu-24.04
     outputs:
-      image: ${{ steps.find.outputs.image }}
+      ncs_release: ${{ steps.resolve.outputs.NCS_RELEASE }}
+      matter_release: ${{ steps.resolve.outputs.MATTER_RELEASE }}
     steps:
-      - name: Checkout sources
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
-
-      - name: Find image matching the toolchain
-        id: find
+          sparse-checkout: scripts/west_commands/sbom/tests/resolve_releases.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5
+        with:
+          python-version: '3.12'
+      - name: Read stable tags and match the Matter west manifests
+        id: resolve
+        shell: bash
         run: |
-          IMAGE=ghcr.io/nrfconnect/sdk-nrf-toolchain
-          TOOLCHAIN_ID=$(./scripts/print_toolchain_checksum.sh)
-          if docker manifest inspect "$IMAGE:$TOOLCHAIN_ID" > /dev/null 2>&1; then
-            echo "image=$IMAGE:$TOOLCHAIN_ID" >> "$GITHUB_OUTPUT"
-          else
-            echo "No toolchain image for $TOOLCHAIN_ID, using $IMAGE:latest"
-            echo "image=$IMAGE:latest" >> "$GITHUB_OUTPUT"
-          fi
+          python -m pip install west
+          python scripts/west_commands/sbom/tests/resolve_releases.py | tee -a "$GITHUB_OUTPUT"
 
-  run-west-sbom:
-    name: Run smoke tests for ncs-sbom in the NCS toolchain
-    needs: toolchain-image
-    runs-on: ubuntu-24.04
-    container:
-      image: ${{ needs.toolchain-image.outputs.image }}
+  run-tests:
+    name: ${{ matrix.suite }} on ${{ matrix.os }}
+    needs: select-releases
+    env:
+      NCS_RELEASE: ${{ needs.select-releases.outputs.ncs_release }}
+      MATTER_RELEASE: ${{ needs.select-releases.outputs.matter_release }}
+      WEST_WORKSPACE: ${{ startsWith(matrix.os, 'windows-') && 'C:/s' || format('{0}/ncs', github.workspace) }}
+      PYTHONUTF8: '1'
     defaults:
       run:
         shell: bash
+        working-directory: ${{ env.WEST_WORKSPACE }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-26]
+        suite: [base, matter]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     steps:
-      - name: Checkout sources
-        uses: nrfconnect/action-checkout-west-update@main
+      - name: Check out the command and tests under review
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          path: nrf
-      - name: Install requirements
+          path: candidate
+          persist-credentials: false
+
+      - name: Check out the released SDK
+        id: sdk
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: nrfconnect/sdk-nrf
+          ref: ${{ env.NCS_RELEASE }}
+          path: ncs/nrf
+          persist-credentials: false
+
+      - name: Install the release's native toolchain
+        id: toolchain
+        uses: nrfconnect/action-ncs-toolchain-setup@b55b92fc27b1f8f3c174921eeadc285fa5c6f36e
+
+      - name: Export the SDK toolchain environment for Bash
+        working-directory: .
+        env:
+          BUNDLE: ${{ steps.toolchain.outputs.toolchain-bundle-id }}
         run: |
-          pip3 install -r nrf/scripts/requirements-west-ncs-sbom.txt
-      - name: Smoke test ncs-sbom
+          bundle=(--toolchain-bundle-id "$BUNDLE")
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            bundle=(--toolchain-path "/opt/nordic/ncs/toolchains/$BUNDLE")
+          fi
+          ./nrfutil sdk-manager toolchain env "${bundle[@]}" --as-script sh > "$RUNNER_TEMP/ncs-toolchain.sh"
+
+      - name: Create a short workspace on the Windows toolchain drive
+        if: runner.os == 'Windows'
+        working-directory: .
         run: |
-          west ncs-sbom -h
+          git config --global core.longpaths true
+          mkdir -p "$WEST_WORKSPACE"
+          git clone --local --no-hardlinks ncs/nrf "$WEST_WORKSPACE/nrf"
+          git -C "$WEST_WORKSPACE/nrf" remote set-url origin "$(git -C ncs/nrf remote get-url origin)"
 
-          # create a dummy file
-          echo "/* SPDX-License-Identifier: LicenseRef-Nordic-5-Clause */" > test_file.c
+      - name: Initialize west from the SDK manifest
+        if: matrix.suite == 'base'
+        run: |
+          source "$RUNNER_TEMP/ncs-toolchain.sh"
+          west init -l nrf
 
-          # run ncs-sbom with scancode-toolkit
-          west ncs-sbom \
-            --input-files test_file.c \
-            --license-detectors scancode-toolkit \
-            --output-html scancode_report.html
+      - name: Initialize west from the Matter add-on
+        if: matrix.suite == 'matter'
+        run: |
+          source "$RUNNER_TEMP/ncs-toolchain.sh"
+          west init -m https://github.com/nrfconnect/ncs-matter --mr "$MATTER_RELEASE" .
 
-          # generate an SPDX 3.0 report and validate it
-          west ncs-sbom \
-            --input-files test_file.c \
-            --license-detectors spdx-tag \
-            --spdx-version 3.0 \
-            --output-spdx report.jsonld
+      - name: Fetch west projects and verify the SDK revision
+        env:
+          SDK_COMMIT: ${{ steps.sdk.outputs.commit }}
+        run: |
+          source "$RUNNER_TEMP/ncs-toolchain.sh"
+          west update --narrow -o=--depth=1
+          actual=$(git -C nrf rev-parse HEAD)
+          if [[ "$actual" != "$SDK_COMMIT" ]]; then
+            echo "::error::Expected NCS $NCS_RELEASE at $SDK_COMMIT, but west checked out $actual"
+            exit 1
+          fi
 
-          spdx3-validate --spdx-version auto --json report.jsonld
+      - name: Apply the SBOM command and tests under review
+        run: |
+          git -C nrf fetch --depth=1 "$GITHUB_WORKSPACE/candidate" HEAD
+          git -C nrf restore --source=FETCH_HEAD --worktree -- \
+            scripts/west_commands/sbom scripts/requirements-west-ncs-sbom.txt
+
+      - name: Install SBOM test requirements
+        if: runner.os != 'macOS'
+        run: &install-requirements |
+          source "${{ runner.temp }}/ncs-toolchain.sh"
+          python -m pip install -r nrf/scripts/west_commands/sbom/tests/requirements.txt
+
+      - name: Install SBOM test requirements in the root-owned macOS toolchain
+        if: runner.os == 'macOS'
+        shell: sudo bash -e {0}
+        run: *install-requirements
+
+      - name: Run ${{ matrix.suite }} SBOM tests
+        env:
+          MARKER: ${{ matrix.suite == 'matter' && 'matter' || 'not matter' }}
+        run: |
+          source "$RUNNER_TEMP/ncs-toolchain.sh"
+          python -m pytest -ra nrf/scripts/west_commands/sbom/tests -m "$MARKER" \
+            --sbom-work-dir=r --junitxml=r/junit.xml
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: sbom-${{ matrix.os }}-${{ matrix.suite }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ env.WEST_WORKSPACE }}/r/junit.xml
+            ${{ env.WEST_WORKSPACE }}/r/sbt-*/*/logs/*
+            ${{ env.WEST_WORKSPACE }}/r/sbt-*/*/reports/*
