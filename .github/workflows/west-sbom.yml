@@ -132,16 +132,20 @@ jobs:
           git -C nrf restore --source=FETCH_HEAD --worktree -- \
             scripts/west_commands/sbom scripts/requirements-west-ncs-sbom.txt
 
-      - name: Install SBOM test requirements
-        if: runner.os != 'macOS'
-        run: &install-requirements |
-          source "${{ runner.temp }}/ncs-toolchain.sh"
-          python -m pip install -r nrf/scripts/west_commands/sbom/tests/requirements.txt
-
-      - name: Install SBOM test requirements in the root-owned macOS toolchain
+      - name: Create a writable Python environment for the macOS SDK
         if: runner.os == 'macOS'
-        shell: sudo bash -e {0}
-        run: *install-requirements
+        run: |
+          source "$RUNNER_TEMP/ncs-toolchain.sh"
+          python -m venv --system-site-packages "$RUNNER_TEMP/sbom-venv"
+          echo 'source "$RUNNER_TEMP/sbom-venv/bin/activate"' >> "$RUNNER_TEMP/ncs-toolchain.sh"
+
+      - name: Install SBOM test requirements
+        env:
+          # Install west and the other test entry points into the macOS venv too.
+          PIP_IGNORE_INSTALLED: ${{ runner.os == 'macOS' && '1' || '0' }}
+        run: |
+          source "$RUNNER_TEMP/ncs-toolchain.sh"
+          python -m pip install -r nrf/scripts/west_commands/sbom/tests/requirements.txt
 
       - name: Run ${{ matrix.suite }} SBOM tests
         env:
