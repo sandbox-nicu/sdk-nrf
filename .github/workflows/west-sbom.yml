@@ -79,9 +79,10 @@ jobs:
         env:
           BUNDLE: ${{ steps.toolchain.outputs.toolchain-bundle-id }}
         run: |
-          bundle=(--toolchain-bundle-id "$BUNDLE")
+          nrfutil=(./nrfutil)
           if [[ "$RUNNER_OS" == macOS ]]; then
-            bundle=(--toolchain-path "/opt/nordic/ncs/toolchains/$BUNDLE")
+            # The setup action installs the bundle and opens the sdk-manager log as root.
+            nrfutil=(sudo ./nrfutil)
           fi
           {
             if [[ "$RUNNER_OS" == Windows ]]; then
@@ -89,7 +90,7 @@ jobs:
               # Use the running Git Bash's mount table for every conversion.
               echo 'cygpath() { /usr/bin/cygpath "$@"; }'
             fi
-            ./nrfutil sdk-manager toolchain env "${bundle[@]}" --as-script sh
+            "${nrfutil[@]}" sdk-manager toolchain env --toolchain-bundle-id "$BUNDLE" --as-script sh
           } > "$RUNNER_TEMP/ncs-toolchain.sh"
 
       - name: Create a short workspace on the Windows toolchain drive
