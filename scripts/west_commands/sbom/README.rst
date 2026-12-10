@@ -692,3 +692,16 @@ If there is a ``gn gen`` command, the script enters the command's build director
 The results are integrated with the main build directory results.
 
 This also applies to applications that use GN-based external projects such as Matter applications.
+
+Testing the west command
+************************
+
+From the :file:`nrf` repository in a west workspace, use the matching |NCS| toolchain
+to install the test dependencies and run the base suite.
+
+.. code-block:: bash
+
+   python -m pip install -r scripts/west_commands/sbom/tests/requirements.txt
+   python -m pytest -ra scripts/west_commands/sbom/tests -m "not matter"
+
+See the `local testing guide <tests/README.md>`_ for workspace setup and Matter tests.
