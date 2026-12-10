@@ -1,6 +1,6 @@
 .. _west_sbom:
 
-Software Bill of Materials
+
 ##########################
 
 .. contents::
