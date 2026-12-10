@@ -83,7 +83,14 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             bundle=(--toolchain-path "/opt/nordic/ncs/toolchains/$BUNDLE")
           fi
-          ./nrfutil sdk-manager toolchain env "${bundle[@]}" --as-script sh > "$RUNNER_TEMP/ncs-toolchain.sh"
+          {
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              # nrfutil prepends the SDK's cygpath to PATH before converting PYTHONPATH.
+              # Use the running Git Bash's mount table for every conversion.
+              echo 'cygpath() { /usr/bin/cygpath "$@"; }'
+            fi
+            ./nrfutil sdk-manager toolchain env "${bundle[@]}" --as-script sh
+          } > "$RUNNER_TEMP/ncs-toolchain.sh"
 
       - name: Create a short workspace on the Windows toolchain drive
         if: runner.os == 'Windows'
