@@ -59,7 +59,7 @@ jobs:
       NCS_RELEASE: ${{ needs.select-releases.outputs.ncs_release }}
       MATTER_RELEASE: ${{ needs.select-releases.outputs.matter_release }}
       # Default SDK location of nrfutil sdk-manager on each OS.
-      NCS_DIR: ${{ startsWith(matrix.os, 'windows-') && 'C:/ncs' || startsWith(matrix.os, 'macos-') && '/opt/nordic/ncs' || '/home/runner/ncs' }}
+      NCS_DIR: ${{ startsWith(matrix.os, 'windows-') && 'C:/ncs' || '/home/runner/ncs' }}
     defaults:
       run:
         # Run each command in the release's toolchain environment, from the SDK workspace.
@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-14]
+        os: [ubuntu-24.04, windows-latest]
         suite: ${{ fromJSON(inputs.sdk_release && '["release"]' || '["base","matter"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
@@ -86,7 +86,6 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             Linux) executable=x86_64-unknown-linux-gnu/nrfutil ;;
-            macOS) executable=universal-apple-darwin/nrfutil ;;
             Windows) executable=x86_64-pc-windows-msvc/nrfutil.exe ;;
           esac
           mkdir bin
@@ -94,17 +93,6 @@ jobs:
             "https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/executables/$executable"
           chmod +x bin/*
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-
-      - name: Create the macOS SDK directory for the runner account
-        if: runner.os == 'macOS'
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          # sdk-manager installs only to /opt/nordic/ncs on macOS, and /opt is root-owned
-          # on the runner. Give the job's account the directory so that the SDK, its
-          # toolchain and later pip installs belong to that account instead of root.
-          sudo mkdir -p "$NCS_DIR"
-          sudo chown "$(id -un)" "$NCS_DIR"
 
       - name: Install the SDK and its toolchain
         shell: bash
@@ -169,3 +157,84 @@ jobs:
             ${{ env.NCS_DIR }}/${{ env.NCS_RELEASE }}/r/junit.xml
             ${{ env.NCS_DIR }}/${{ env.NCS_RELEASE }}/r/sbt-*/*/logs/*
             ${{ env.NCS_DIR }}/${{ env.NCS_RELEASE }}/r/sbt-*/*/reports/*
+
+  # pip cannot install the ncs-sbom requirements in the macOS toolchain, whose
+  # lib/python3.12 is a symlink. Run the tests that do not build firmware with a
+  # system Python instead, like west-commands.yml.
+  run-tests-macos:
+    name: ${{ matrix.suite }} on macos-26
+    needs: select-releases
+    env:
+      NCS_RELEASE: ${{ needs.select-releases.outputs.ncs_release }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ncs
+    strategy:
+      matrix:
+        suite: ${{ fromJSON(inputs.sdk_release && '["release"]' || '["base"]') }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Check out the command and tests under review
+        if: matrix.suite != 'release'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Initialize west from the SDK manifest
+        working-directory: .
+        run: |
+          pip3 install west
+          west init -m https://github.com/nrfconnect/sdk-nrf --mr "$NCS_RELEASE" ncs
+          cd ncs
+          west update
+
+      - name: Apply the SBOM command and tests under review
+        if: matrix.suite != 'release'
+        run: |
+          git -C nrf fetch --depth=1 "$GITHUB_WORKSPACE/candidate" HEAD
+          git -C nrf restore --source=FETCH_HEAD --worktree -- \
+            scripts/west_commands/sbom scripts/requirements-west-ncs-sbom.txt
+
+      - name: Install requirements
+        run: |
+          pip3 install -r nrf/scripts/requirements-fixed.txt
+          pip3 install -r nrf/scripts/requirements-west-ncs-sbom.txt
+
+      - name: Scan a source file with ScanCode
+        run: |
+          mkdir -p r
+          echo '/* SPDX-License-Identifier: MIT */' > r/example.c
+          west ncs-sbom --input-files r/example.c --license-detectors scancode-toolkit \
+            --output-spdx r/user-install.spdx
+          grep -Eq '^LicenseConcluded: MIT[[:space:]]*$' r/user-install.spdx
+
+      - name: Install SBOM test requirements
+        if: matrix.suite != 'release'
+        run: pip3 install -r nrf/scripts/west_commands/sbom/tests/requirements.txt
+
+      - name: Run base SBOM tests without firmware builds
+        if: matrix.suite != 'release'
+        run: |
+          python -m pytest -ra nrf/scripts/west_commands/sbom/tests -m "not matter and not sdk_build" \
+            --sbom-work-dir=r --junitxml=r/junit.xml
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: sbom-macos-26-${{ matrix.suite }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ncs/r/user-install.spdx
+            ncs/r/junit.xml
+            ncs/r/sbt-*/*/logs/*
+            ncs/r/sbt-*/*/reports/*
