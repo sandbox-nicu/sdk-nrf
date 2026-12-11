@@ -49,18 +49,22 @@ jobs:
           python -m pip install west
           python scripts/west_commands/sbom/tests/resolve_releases.py | tee -a "$GITHUB_OUTPUT"
 
+  # Set up the SDK as a user does, following "Alternative method: Installing using command
+  # line" in doc/nrf/installation/install_ncs.rst, and the Matter add-on's steps for an
+  # existing SDK workspace.
   run-tests:
     name: ${{ matrix.suite }} on ${{ matrix.os }}
     needs: select-releases
     env:
       NCS_RELEASE: ${{ needs.select-releases.outputs.ncs_release }}
       MATTER_RELEASE: ${{ needs.select-releases.outputs.matter_release }}
-      WEST_WORKSPACE: ${{ startsWith(matrix.os, 'windows-') && 'C:/s' || format('{0}/ncs', github.workspace) }}
-      PYTHONUTF8: '1'
+      # Default SDK location of nrfutil sdk-manager on each OS.
+      NCS_DIR: ${{ startsWith(matrix.os, 'windows-') && 'C:/ncs' || startsWith(matrix.os, 'macos-') && '/opt/nordic/ncs' || '/home/runner/ncs' }}
     defaults:
       run:
-        shell: bash
-        working-directory: ${{ env.WEST_WORKSPACE }}
+        # Run each command in the release's toolchain environment, from the SDK workspace.
+        shell: nrfutil sdk-manager toolchain launch --ncs-version ${{ env.NCS_RELEASE }} -- bash --noprofile --norc -eo pipefail {0}
+        working-directory: ${{ env.NCS_DIR }}/${{ env.NCS_RELEASE }}
     strategy:
       fail-fast: false
       matrix:
@@ -76,92 +80,45 @@ jobs:
           path: candidate
           persist-credentials: false
 
-      - name: Check out the released SDK
-        id: sdk
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-        with:
-          repository: nrfconnect/sdk-nrf
-          ref: ${{ env.NCS_RELEASE }}
-          path: ncs/nrf
-          persist-credentials: false
-
-      - name: Install the release's native toolchain
-        id: toolchain
-        uses: nrfconnect/action-ncs-toolchain-setup@b55b92fc27b1f8f3c174921eeadc285fa5c6f36e
-
-      - name: Export the SDK toolchain environment for Bash
-        working-directory: .
-        env:
-          BUNDLE: ${{ steps.toolchain.outputs.toolchain-bundle-id }}
+      - name: Download nRF Util
+        shell: bash
+        working-directory: ${{ runner.temp }}
         run: |
-          nrfutil=(./nrfutil)
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            # The setup action installs the bundle and opens the sdk-manager log as root.
-            nrfutil=(sudo ./nrfutil)
-          fi
-          {
-            if [[ "$RUNNER_OS" == Windows ]]; then
-              # nrfutil prepends the SDK's cygpath to PATH before converting PYTHONPATH.
-              # Use the running Git Bash's mount table for every conversion.
-              echo 'cygpath() { /usr/bin/cygpath "$@"; }'
-            fi
-            "${nrfutil[@]}" sdk-manager toolchain env --toolchain-bundle-id "$BUNDLE" --as-script sh
-          } > "$RUNNER_TEMP/ncs-toolchain.sh"
+          case "$RUNNER_OS" in
+            Linux) executable=x86_64-unknown-linux-gnu/nrfutil ;;
+            macOS) executable=universal-apple-darwin/nrfutil ;;
+            Windows) executable=x86_64-pc-windows-msvc/nrfutil.exe ;;
+          esac
+          mkdir bin
+          curl -fsSL -o "bin/${executable#*/}" \
+            "https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/executables/$executable"
+          chmod +x bin/*
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      - name: Create a short workspace on the Windows toolchain drive
-        if: runner.os == 'Windows'
-        working-directory: .
+      - name: Create the macOS SDK directory for the runner account
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: ${{ runner.temp }}
         run: |
-          git config --global core.longpaths true
-          mkdir -p "$WEST_WORKSPACE"
-          git clone --local --no-hardlinks ncs/nrf "$WEST_WORKSPACE/nrf"
-          git -C "$WEST_WORKSPACE/nrf" remote set-url origin "$(git -C ncs/nrf remote get-url origin)"
+          # sdk-manager installs only to /opt/nordic/ncs on macOS, and /opt is root-owned
+          # on the runner. Give the job's account the directory so that the SDK, its
+          # toolchain and later pip installs belong to that account instead of root.
+          sudo mkdir -p "$NCS_DIR"
+          sudo chown "$(id -un)" "$NCS_DIR"
 
-      - name: Initialize west from the SDK manifest
-        if: matrix.suite != 'matter'
+      - name: Install the SDK and its toolchain
+        shell: bash
+        working-directory: ${{ runner.temp }}
         run: |
-          source "$RUNNER_TEMP/ncs-toolchain.sh"
-          west init -l nrf
+          nrfutil install sdk-manager
+          nrfutil sdk-manager install "$NCS_RELEASE"
 
-      - name: Initialize west from the Matter add-on
+      - name: Add the Matter add-on to the SDK workspace
         if: matrix.suite == 'matter'
         run: |
-          source "$RUNNER_TEMP/ncs-toolchain.sh"
-          west init -m https://github.com/nrfconnect/ncs-matter --mr "$MATTER_RELEASE" .
-
-      - name: Fetch west projects and verify the SDK revision
-        env:
-          SDK_COMMIT: ${{ steps.sdk.outputs.commit }}
-        run: |
-          source "$RUNNER_TEMP/ncs-toolchain.sh"
-          west update --narrow -o=--depth=1
-          actual=$(git -C nrf rev-parse HEAD)
-          if [[ "$actual" != "$SDK_COMMIT" ]]; then
-            echo "::error::Expected NCS $NCS_RELEASE at $SDK_COMMIT, but west checked out $actual"
-            exit 1
-          fi
-
-      - name: Create a writable Python environment for the macOS SDK
-        if: runner.os == 'macOS'
-        run: |
-          source "$RUNNER_TEMP/ncs-toolchain.sh"
-          python -m venv --system-site-packages "$RUNNER_TEMP/sbom-venv"
-          echo 'source "$RUNNER_TEMP/sbom-venv/bin/activate"' >> "$RUNNER_TEMP/ncs-toolchain.sh"
-          source "$RUNNER_TEMP/sbom-venv/bin/activate"
-          # Give west extensions the venv interpreter while keeping the SDK's dependencies.
-          west_version=$(python -c 'from importlib.metadata import version; print(version("west"))')
-          python -m pip install --no-deps --ignore-installed "west==$west_version"
-
-      - name: Make the SDK's GN executable available to the macOS Matter build
-        if: runner.os == 'macOS' && matrix.suite == 'matter'
-        run: |
-          source "$RUNNER_TEMP/ncs-toolchain.sh"
-          sdk_gn="$(dirname "$(command -v cmake)")/gn"
-          if [[ -f "$sdk_gn" && ! -x "$sdk_gn" ]]; then
-            # The SDK bundle installs bin/gn alongside cmake with root-only mode 0500.
-            sudo chmod a+rx "$sdk_gn"
-          fi
-          gn --version
+          git clone --branch "$MATTER_RELEASE" https://github.com/nrfconnect/ncs-matter
+          west config manifest.path ncs-matter
+          west update
 
       - name: Apply the SBOM command and tests under review
         if: matrix.suite != 'release'
@@ -170,11 +127,18 @@ jobs:
           git -C nrf restore --source=FETCH_HEAD --worktree -- \
             scripts/west_commands/sbom scripts/requirements-west-ncs-sbom.txt
 
-      - name: Install the SBOM requirements and scan a file as a user
+      - name: Install the ncs-sbom requirements
+        run: |
+          # Use the command for each OS from scripts/west_commands/sbom/README.rst.
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            pip3 install --user -r nrf/scripts/requirements-west-ncs-sbom.txt
+          else
+            pip3 install -r nrf/scripts/requirements-west-ncs-sbom.txt
+          fi
+
+      - name: Scan a source file with ScanCode
         if: matrix.suite != 'matter'
         run: |
-          source "$RUNNER_TEMP/ncs-toolchain.sh"
-          python -m pip install -r nrf/scripts/requirements-west-ncs-sbom.txt
           mkdir -p r
           echo '/* SPDX-License-Identifier: MIT */' > r/example.c
           west ncs-sbom --input-files r/example.c --license-detectors scancode-toolkit \
@@ -183,16 +147,13 @@ jobs:
 
       - name: Install SBOM test requirements
         if: matrix.suite != 'release'
-        run: |
-          source "$RUNNER_TEMP/ncs-toolchain.sh"
-          python -m pip install -r nrf/scripts/west_commands/sbom/tests/requirements.txt
+        run: python -m pip install -r nrf/scripts/west_commands/sbom/tests/requirements.txt
 
       - name: Run ${{ matrix.suite }} SBOM tests
         if: matrix.suite != 'release'
         env:
           MARKER: ${{ matrix.suite == 'matter' && 'matter' || 'not matter' }}
         run: |
-          source "$RUNNER_TEMP/ncs-toolchain.sh"
           python -m pytest -ra nrf/scripts/west_commands/sbom/tests -m "$MARKER" \
             --sbom-work-dir=r --junitxml=r/junit.xml
 
@@ -204,7 +165,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
           path: |
-            ${{ env.WEST_WORKSPACE }}/r/user-install.spdx
-            ${{ env.WEST_WORKSPACE }}/r/junit.xml
-            ${{ env.WEST_WORKSPACE }}/r/sbt-*/*/logs/*
-            ${{ env.WEST_WORKSPACE }}/r/sbt-*/*/reports/*
+            ${{ env.NCS_DIR }}/${{ env.NCS_RELEASE }}/r/user-install.spdx
+            ${{ env.NCS_DIR }}/${{ env.NCS_RELEASE }}/r/junit.xml
+            ${{ env.NCS_DIR }}/${{ env.NCS_RELEASE }}/r/sbt-*/*/logs/*
+            ${{ env.NCS_DIR }}/${{ env.NCS_RELEASE }}/r/sbt-*/*/reports/*
