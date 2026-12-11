@@ -181,8 +181,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Check out the command and tests under review
-        if: matrix.suite != 'release'
+      - name: Checkout sources
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           path: candidate
@@ -205,7 +204,7 @@ jobs:
 
       - name: Install requirements
         run: |
-          pip3 install -r nrf/scripts/requirements-fixed.txt
+          pip3 install -r "$GITHUB_WORKSPACE/candidate/scripts/requirements-fixed.txt"
           pip3 install -r nrf/scripts/requirements-west-ncs-sbom.txt
 
       - name: Scan a source file with ScanCode
