@@ -138,11 +138,22 @@ jobs:
           source "$RUNNER_TEMP/ncs-toolchain.sh"
           python -m venv --system-site-packages "$RUNNER_TEMP/sbom-venv"
           echo 'source "$RUNNER_TEMP/sbom-venv/bin/activate"' >> "$RUNNER_TEMP/ncs-toolchain.sh"
+          source "$RUNNER_TEMP/sbom-venv/bin/activate"
+          # Give west extensions the venv interpreter while keeping the SDK's dependencies.
+          west_version=$(python -c 'from importlib.metadata import version; print(version("west"))')
+          python -m pip install --no-deps --ignore-installed "west==$west_version"
+
+      - name: Make the SDK's GN executable available to the macOS Matter build
+        if: runner.os == 'macOS' && matrix.suite == 'matter'
+        run: |
+          source "$RUNNER_TEMP/ncs-toolchain.sh"
+          if ! command -v gn >/dev/null; then
+            # The SDK bundle installs bin/gn alongside cmake with root-only mode 0500.
+            sudo chmod a+rx "$(dirname "$(command -v cmake)")/gn"
+          fi
+          gn --version
 
       - name: Install SBOM test requirements
-        env:
-          # Install west and the other test entry points into the macOS venv too.
-          PIP_IGNORE_INSTALLED: ${{ runner.os == 'macOS' && '1' || '0' }}
         run: |
           source "$RUNNER_TEMP/ncs-toolchain.sh"
           python -m pip install -r nrf/scripts/west_commands/sbom/tests/requirements.txt
