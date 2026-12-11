@@ -1,10 +1,6 @@
 jinja2
 spdx-python-model>=0.0.5
 scancode-toolkit-mini==32.4.1
-# ScanCode's plugincode 32.0.0 cannot discover its hooks with pluggy 1.7.
-pluggy<1.7
-# Click 8.5 reports a conflict between ScanCode's default path options.
-click<8.5
 typecode-libmagic==5.39.210531 ; platform_machine == "x86_64" or platform_machine == "AMD64"
 pylibmagic==0.5.0 ; platform_machine != "x86_64" and platform_machine != "AMD64"
 fingerprints==1.2.3
