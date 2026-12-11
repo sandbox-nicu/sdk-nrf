@@ -126,12 +126,6 @@ jobs:
             exit 1
           fi
 
-      - name: Apply the SBOM command and tests under review
-        run: |
-          git -C nrf fetch --depth=1 "$GITHUB_WORKSPACE/candidate" HEAD
-          git -C nrf restore --source=FETCH_HEAD --worktree -- \
-            scripts/west_commands/sbom scripts/requirements-west-ncs-sbom.txt
-
       - name: Create a writable Python environment for the macOS SDK
         if: runner.os == 'macOS'
         run: |
@@ -154,6 +148,23 @@ jobs:
           fi
           gn --version
 
+      - name: Scan a file with the released SDK and its SBOM requirements
+        if: matrix.suite == 'base'
+        run: |
+          source "$RUNNER_TEMP/ncs-toolchain.sh"
+          python -m pip install -r nrf/scripts/requirements-west-ncs-sbom.txt
+          mkdir -p r
+          echo '/* SPDX-License-Identifier: MIT */' > r/example.c
+          west ncs-sbom --input-files r/example.c --license-detectors scancode-toolkit \
+            --output-spdx r/released.spdx
+          grep -Eq '^LicenseConcluded: MIT[[:space:]]*$' r/released.spdx
+
+      - name: Apply the SBOM command and tests under review
+        run: |
+          git -C nrf fetch --depth=1 "$GITHUB_WORKSPACE/candidate" HEAD
+          git -C nrf restore --source=FETCH_HEAD --worktree -- \
+            scripts/west_commands/sbom scripts/requirements-west-ncs-sbom.txt
+
       - name: Install SBOM test requirements
         run: |
           source "$RUNNER_TEMP/ncs-toolchain.sh"
@@ -175,6 +186,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
           path: |
+            ${{ env.WEST_WORKSPACE }}/r/released.spdx
             ${{ env.WEST_WORKSPACE }}/r/junit.xml
             ${{ env.WEST_WORKSPACE }}/r/sbt-*/*/logs/*
             ${{ env.WEST_WORKSPACE }}/r/sbt-*/*/reports/*
