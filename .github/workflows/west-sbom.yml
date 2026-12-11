@@ -2,6 +2,10 @@ name: NCS west ncs-sbom
 
 on:
   workflow_dispatch:
+    inputs:
+      sdk_release:
+        description: 'Test only the published SBOM installation for an NCS tag, e.g. v3.4.2 (optional)'
+        type: string
   pull_request:
     branches: [main]
     paths:
@@ -28,10 +32,20 @@ jobs:
       - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5
         with:
           python-version: '3.12'
-      - name: Read stable tags and match the Matter west manifests
+      - name: Select the requested SDK or the stable NCS and Matter pair
         id: resolve
         shell: bash
+        env:
+          SDK_RELEASE: ${{ inputs.sdk_release }}
         run: |
+          if [[ -n "$SDK_RELEASE" ]]; then
+            if [[ ! "$SDK_RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo '::error::Enter a stable NCS tag such as v3.4.2.'
+              exit 1
+            fi
+            echo "NCS_RELEASE=$SDK_RELEASE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           python -m pip install west
           python scripts/west_commands/sbom/tests/resolve_releases.py | tee -a "$GITHUB_OUTPUT"
 
@@ -51,11 +65,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2022, macos-26]
-        suite: [base, matter]
+        suite: ${{ fromJSON(inputs.sdk_release && '["release"]' || '["base","matter"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     steps:
       - name: Check out the command and tests under review
+        if: matrix.suite != 'release'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           path: candidate
@@ -103,7 +118,7 @@ jobs:
           git -C "$WEST_WORKSPACE/nrf" remote set-url origin "$(git -C ncs/nrf remote get-url origin)"
 
       - name: Initialize west from the SDK manifest
-        if: matrix.suite == 'base'
+        if: matrix.suite != 'matter'
         run: |
           source "$RUNNER_TEMP/ncs-toolchain.sh"
           west init -l nrf
@@ -148,29 +163,32 @@ jobs:
           fi
           gn --version
 
-      - name: Scan a file with the released SDK and its SBOM requirements
-        if: matrix.suite == 'base'
+      - name: Apply the SBOM command and tests under review
+        if: matrix.suite != 'release'
+        run: |
+          git -C nrf fetch --depth=1 "$GITHUB_WORKSPACE/candidate" HEAD
+          git -C nrf restore --source=FETCH_HEAD --worktree -- \
+            scripts/west_commands/sbom scripts/requirements-west-ncs-sbom.txt
+
+      - name: Install the SBOM requirements and scan a file as a user
+        if: matrix.suite != 'matter'
         run: |
           source "$RUNNER_TEMP/ncs-toolchain.sh"
           python -m pip install -r nrf/scripts/requirements-west-ncs-sbom.txt
           mkdir -p r
           echo '/* SPDX-License-Identifier: MIT */' > r/example.c
           west ncs-sbom --input-files r/example.c --license-detectors scancode-toolkit \
-            --output-spdx r/released.spdx
-          grep -Eq '^LicenseConcluded: MIT[[:space:]]*$' r/released.spdx
-
-      - name: Apply the SBOM command and tests under review
-        run: |
-          git -C nrf fetch --depth=1 "$GITHUB_WORKSPACE/candidate" HEAD
-          git -C nrf restore --source=FETCH_HEAD --worktree -- \
-            scripts/west_commands/sbom scripts/requirements-west-ncs-sbom.txt
+            --output-spdx r/user-install.spdx
+          grep -Eq '^LicenseConcluded: MIT[[:space:]]*$' r/user-install.spdx
 
       - name: Install SBOM test requirements
+        if: matrix.suite != 'release'
         run: |
           source "$RUNNER_TEMP/ncs-toolchain.sh"
           python -m pip install -r nrf/scripts/west_commands/sbom/tests/requirements.txt
 
       - name: Run ${{ matrix.suite }} SBOM tests
+        if: matrix.suite != 'release'
         env:
           MARKER: ${{ matrix.suite == 'matter' && 'matter' || 'not matter' }}
         run: |
@@ -186,7 +204,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
           path: |
-            ${{ env.WEST_WORKSPACE }}/r/released.spdx
+            ${{ env.WEST_WORKSPACE }}/r/user-install.spdx
             ${{ env.WEST_WORKSPACE }}/r/junit.xml
             ${{ env.WEST_WORKSPACE }}/r/sbt-*/*/logs/*
             ${{ env.WEST_WORKSPACE }}/r/sbt-*/*/reports/*
