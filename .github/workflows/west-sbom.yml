@@ -147,9 +147,10 @@ jobs:
         if: runner.os == 'macOS' && matrix.suite == 'matter'
         run: |
           source "$RUNNER_TEMP/ncs-toolchain.sh"
-          if ! command -v gn >/dev/null; then
+          sdk_gn="$(dirname "$(command -v cmake)")/gn"
+          if [[ -f "$sdk_gn" && ! -x "$sdk_gn" ]]; then
             # The SDK bundle installs bin/gn alongside cmake with root-only mode 0500.
-            sudo chmod a+rx "$(dirname "$(command -v cmake)")/gn"
+            sudo chmod a+rx "$sdk_gn"
           fi
           gn --version
 
