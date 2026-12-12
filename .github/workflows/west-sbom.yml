@@ -93,7 +93,8 @@ jobs:
           if [[ -f "$gn" && ! -x "$gn" ]]; then
             sudo chmod a+rx "$gn"
           fi
-          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+          
+        # echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
 
       - name: Install and check the SBOM command under review
         working-directory: ${{ env.SDK }}
