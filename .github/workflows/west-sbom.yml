@@ -74,9 +74,6 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             # Keep Git Bash's mount table when the toolchain prepends its own cygpath.
             echo 'cygpath() { /usr/bin/cygpath "$@"; }' >> "$activation"
-          elif [[ "$RUNNER_OS" == macOS ]]; then
-            # The action installs as root. Let the runner install packages and execute GN.
-            sudo chown -R "$(id -un)" "/opt/nordic/ncs/toolchains/$BUNDLE"
           fi
           ${{ runner.os == 'macOS' && 'sudo' || '' }} ./nrfutil sdk-manager toolchain env \
             --toolchain-bundle-id "$BUNDLE" --as-script sh >> "$activation"
@@ -88,6 +85,19 @@ jobs:
           west init -m https://github.com/nrfconnect/ncs-matter --mr "$MATTER_RELEASE" .
           west update --narrow -o=--depth=1
           git -C nrf describe --exact-match --tags --match "$NCS_RELEASE"
+
+      - name: Prepare Python and GN in the root-owned macOS toolchain
+        if: runner.os == 'macOS'
+        run: |
+          gn="$(dirname "$(command -v cmake)")/gn"
+          if [[ -f "$gn" && ! -x "$gn" ]]; then
+            sudo chmod a+rx "$gn"
+          fi
+          python -m venv --system-site-packages "$RUNNER_TEMP/sbom-venv"
+          echo 'source "$RUNNER_TEMP/sbom-venv/bin/activate"' >> "$RUNNER_TEMP/ncs-toolchain.sh"
+          # Run west extensions with the venv interpreter and the SDK's west version.
+          version=$(python -c 'from importlib.metadata import version; print(version("west"))')
+          "$RUNNER_TEMP/sbom-venv/bin/python" -m pip install --no-deps --ignore-installed "west==$version"
 
       - name: Install and check the SBOM command under review
         working-directory: ${{ env.SDK }}
