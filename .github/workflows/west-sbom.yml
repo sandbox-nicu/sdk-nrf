@@ -93,11 +93,7 @@ jobs:
           if [[ -f "$gn" && ! -x "$gn" ]]; then
             sudo chmod a+rx "$gn"
           fi
-          python -m venv --system-site-packages "$RUNNER_TEMP/sbom-venv"
-          echo 'source "$RUNNER_TEMP/sbom-venv/bin/activate"' >> "$RUNNER_TEMP/ncs-toolchain.sh"
-          # Run west extensions with the venv interpreter and the SDK's west version.
-          version=$(python -c 'from importlib.metadata import version; print(version("west"))')
-          "$RUNNER_TEMP/sbom-venv/bin/python" -m pip install --no-deps --ignore-installed "west==$version"
+          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
 
       - name: Install and check the SBOM command under review
         working-directory: ${{ env.SDK }}
